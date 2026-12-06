@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#000000">
+  <title>Wolf3D.js — Canvas Raycaster</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="screen"></canvas>
+
+  <!-- Touch controls (shown automatically on touch devices) -->
+  <div id="touch-ui">
+    <div id="stick-zone">
+      <div id="stick-base">
+        <div id="stick-knob"></div>
+      </div>
+    </div>
+    <div id="look-zone"></div>
+    <button id="fire-btn" aria-label="Fire">FIRE</button>
+  </div>
+
+  <div id="overlay" class="hidden">
+    <div id="overlay-text"></div>
+    <button id="overlay-btn">RESTART</button>
+  </div>
+
+  <script src="js/game.js"></script>
+</body>
+</html>

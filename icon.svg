@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#1a120b"/>
+  <rect x="16" y="16" width="480" height="480" fill="none" stroke="#9c4a30" stroke-width="24"/>
+  <!-- perspective corridor walls -->
+  <polygon points="16,16 176,176 176,336 16,496" fill="#7a3823"/>
+  <polygon points="496,16 336,176 336,336 496,496" fill="#5c2c1c"/>
+  <rect x="176" y="176" width="160" height="160" fill="#2a1a12"/>
+  <rect x="216" y="216" width="80" height="120" fill="#4a2c1a"/>
+  <circle cx="286" cy="280" r="7" fill="#d4af37"/>
+  <!-- floor + ceiling shading lines -->
+  <polygon points="16,16 176,176 336,176 496,16" fill="#3d4450" opacity="0.8"/>
+  <polygon points="16,496 176,336 336,336 496,496" fill="#4a4034" opacity="0.8"/>
+  <!-- gun -->
+  <rect x="236" y="380" width="40" height="116" fill="#333" rx="6"/>
+  <rect x="248" y="330" width="16" height="70" fill="#555" rx="4"/>
+</svg>
