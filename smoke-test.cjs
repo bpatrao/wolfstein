@@ -5,6 +5,51 @@ const path = require("path");
 
 const src = fs.readFileSync(path.join(__dirname, "js/game.js"), "utf8");
 
+// --- map connectivity check: flood-fill from 'P', all G/E must be reachable ---
+const mapMatch = src.match(/const MAP_SRC = \[([\s\S]*?)\];/);
+if (!mapMatch) {
+  console.error("MAP_FAIL: could not find MAP_SRC in game.js");
+  process.exit(1);
+}
+const mapRows = [...mapMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+const mw = mapRows[0].length;
+for (const [i, r] of mapRows.entries()) {
+  if (r.length !== mw) {
+    console.error(`MAP_FAIL: row ${i} length ${r.length} != ${mw}`);
+    process.exit(1);
+  }
+}
+let px = -1, py = -1;
+const enemyCells = [];
+for (let y = 0; y < mapRows.length; y++) {
+  for (let x = 0; x < mw; x++) {
+    const c = mapRows[y][x];
+    if (c === "P") { px = x; py = y; }
+    if (c === "G" || c === "E") enemyCells.push([x, y]);
+  }
+}
+// doors are solid in-game (can't be opened yet), so treat them as walls here
+const walkable = (c) => c !== "#" && c !== "D";
+const seen = new Set([`${px},${py}`]);
+const queue = [[px, py]];
+while (queue.length) {
+  const [cx, cy] = queue.shift();
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const nx = cx + dx, ny = cy + dy;
+    const key = `${nx},${ny}`;
+    if (nx < 0 || ny < 0 || nx >= mw || ny >= mapRows.length || seen.has(key)) continue;
+    if (!walkable(mapRows[ny][nx])) continue;
+    seen.add(key);
+    queue.push([nx, ny]);
+  }
+}
+const unreachable = enemyCells.filter(([x, y]) => !seen.has(`${x},${y}`));
+if (unreachable.length) {
+  console.error(`MAP_FAIL: ${unreachable.length} enemy position(s) unreachable from player start: ${unreachable.map(([x, y]) => `(${x},${y})`).join(" ")}`);
+  process.exit(1);
+}
+console.log(`MAP_OK — ${enemyCells.length} enemies all reachable from spawn`);
+
 function makeCtx(cv) {
   return {
     canvas: cv,
