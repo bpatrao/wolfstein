@@ -10,7 +10,12 @@
   <title>Wolf3D.js — Canvas Raycaster</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icon.svg">
+  <!-- iOS ignores SVG for home-screen icons — needs a real PNG -->
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
+  <link rel="apple-touch-icon" sizes="167x167" href="icon-167.png">
+  <link rel="apple-touch-icon" sizes="152x152" href="icon-152.png">
+  <link rel="apple-touch-icon" sizes="120x120" href="icon-120.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -24,12 +29,19 @@
       </div>
     </div>
     <div id="look-zone"></div>
+    <button id="weapon-btn" aria-label="Switch weapon">WPN</button>
     <button id="fire-btn" aria-label="Fire">FIRE</button>
   </div>
 
   <div id="overlay" class="hidden">
     <div id="overlay-text"></div>
     <button id="overlay-btn">RESTART</button>
+  </div>
+
+  <!-- iPhone/iPad: how to install to the home screen + rotate hint -->
+  <div id="install-hint" class="hidden">
+    <div id="install-hint-text"></div>
+    <button id="install-hint-btn">GOT IT — LET'S GO</button>
   </div>
 
   <script src="js/game.js"></script>

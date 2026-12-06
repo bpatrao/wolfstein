@@ -32,7 +32,7 @@ levelBlocks.forEach((block, li) => {
       const c = mapRows[y][x];
       if (c === "P") { px = x; py = y; }
       if (c === "X") { ex = x; ey = y; }
-      if ("GEha".includes(c)) targets.push([x, y, c]);
+      if ("GEhasm".includes(c)) targets.push([x, y, c]);
       if (c === "G" || c === "E") totalEnemies++;
     }
   }
@@ -157,23 +157,67 @@ global.requestAnimationFrame = (cb) => {
 };
 
 try {
+  // Inject a test-only hook so the run can exercise weapons + death anims
+  // (the real game.js stays a closed IIFE; this only exists in the test).
+  const hookedSrc = src.replace(
+    "requestAnimationFrame(frame);\n})();",
+    "requestAnimationFrame(frame);\n  globalThis.__game = { player, enemies, pickups, switchWeapon, WEAPONS };\n})();"
+  );
+  if (hookedSrc === src) {
+    console.error("SMOKE_FAIL: could not inject test hook into game.js");
+    process.exit(1);
+  }
+
   // Run the game IIFE
-  eval(src);
+  eval(hookedSrc);
 
   setImmediate(() => {
+    const g = globalThis.__game;
+    if (!g) {
+      console.error("SMOKE_FAIL: test hook missing after eval");
+      process.exit(1);
+    }
+    // unlock + equip all weapons, then park a guard in front of the player
+    // so held fire kills it and exercises the death anim + corpse rendering
+    g.player.weapons.shotgun = true;
+    g.player.weapons.mg = true;
+    g.player.ammo = 99;
+    g.switchWeapon("shotgun");
+    const e0 = g.enemies[0];
+    e0.x = g.player.x + 1.2;
+    e0.y = g.player.y;
+    e0.hp = 5;
+
     // frame-scheduled input: brief forward move, turn, fire
+    // (note: frame 1 is consumed before this setImmediate runs, so schedule >= 2)
     fireWinEvent("keydown", { code: "KeyW", preventDefault: () => {} });
-    fireAtFrame(1, "keydown", { code: "Space", preventDefault: () => {} });
+    fireAtFrame(3, "keydown", { code: "Space", preventDefault: () => {} });
     fireAtFrame(24, "keyup", { code: "KeyW" });
     fireAtFrame(30, "keydown", { code: "ArrowRight", preventDefault: () => {} });
     fireAtFrame(48, "keyup", { code: "ArrowRight" });
-    fireAtFrame(60, "keydown", { code: "KeyW", preventDefault: () => {} });
-    fireAtFrame(90, "keyup", { code: "KeyW" });
+    fireAtFrame(60, "keydown", { code: "Digit3", preventDefault: () => {} }); // -> M.GUN
+    fireAtFrame(90, "keydown", { code: "KeyW", preventDefault: () => {} });
+    fireAtFrame(120, "keydown", { code: "Digit2", preventDefault: () => {} }); // -> SHOTGUN
+    fireAtFrame(150, "keyup", { code: "Space" });
+    fireAtFrame(152, "keydown", { code: "Space", preventDefault: () => {} });
+    fireAtFrame(170, "keyup", { code: "KeyW" });
 
     // wait for frames to finish
     const iv = setInterval(() => {
       if (frames >= MAX_FRAMES) {
         clearInterval(iv);
+        // v3 checks: weapon switching via keys + enemy death anim/corpse
+        const g = globalThis.__game;
+        if (g.player.weapon !== "shotgun") {
+          console.error(`SMOKE_FAIL: expected shotgun after Digit2, got ${g.player.weapon}`);
+          process.exit(1);
+        }
+        if (!g.enemies[0].dead || g.enemies[0].deathT < 0.55) {
+          console.error("SMOKE_FAIL: test guard never died / corpse stage never reached");
+          process.exit(1);
+        }
+        console.log(`weapons OK — final: ${g.player.weapon}, kills: ${g.player.totalKills}`);
+        console.log(`death OK — guard corpse persisted (deathT=${g.enemies[0].deathT.toFixed(2)}s)`);
         // verify the rendered buffer contains real imagery
         const img = global.__lastFrame;
         if (!img) {

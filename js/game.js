@@ -3,6 +3,8 @@
    No libraries. DDA raycasting, procedurally generated textures,
    billboard sprites, simple enemy AI, keyboard + touch controls.
    v2: multiple levels, openable doors, pickups, exit, visible weapon.
+   v3: shotgun + machine gun, enemy death animations & corpses,
+       textured floor, iPhone home-screen install hint.
    ========================================================================== */
 
 (() => {
@@ -13,7 +15,8 @@
   // ------------------------------------------------------------------
   // Legend: '#' brick, '1' stone, '2' mossy, '3' tech, 'D' door,
   //         '.' floor, 'P' player start, 'G' guard, 'E' elite guard,
-  //         'h' health pack, 'a' ammo box, 'X' exit
+  //         'h' health pack, 'a' ammo box, 's' shotgun, 'm' machine gun,
+  //         'X' exit
   const LEVELS = [
     {
       name: "BREAKOUT",
@@ -31,7 +34,7 @@
         "#....................#",
         "######.####.####.#####",
         "#..a.#......#........#",
-        "#.2..#..G...#...1.hE.#",
+        "#.2s.#..G...#...1.hE.#",
         "#....D......D........#",
         "######################",
       ],
@@ -40,7 +43,7 @@
       name: "THE CROSSROADS",
       src: [
         "######################",
-        "#.P....#....#........#",
+        "#.P....#....#...m....#",
         "#..G...#.h..#...G....#",
         "#......D....D........#",
         "#......#....#........#",
@@ -67,8 +70,9 @@
         "#..a...#...h....#..E.#",
         "#......#........#....#",
         "####.#######.#########",
+        "#.........s..........#",
         "#....................#",
-        "#.E...a......G...a...#",
+        "#.E...a....m.G...a...#",
         "#....................#",
         "####.#######.#########",
         "#......#........#....#",
@@ -130,6 +134,8 @@
               state: "idle",
               attackCd: 0,
               hurtT: 0,
+              dead: false,     // killed — play death anim, then become a corpse
+              deathT: 0,       // seconds since death
             });
             break;
           case "h":
@@ -139,6 +145,14 @@
           case "a":
             grid[i] = EMPTY;
             pickups.push({ x: x + 0.5, y: y + 0.5, type: "ammo", taken: false });
+            break;
+          case "s":
+            grid[i] = EMPTY;
+            pickups.push({ x: x + 0.5, y: y + 0.5, type: "shotgun", taken: false });
+            break;
+          case "m":
+            grid[i] = EMPTY;
+            pickups.push({ x: x + 0.5, y: y + 0.5, type: "mg", taken: false });
             break;
           case "X":
             grid[i] = EMPTY;
@@ -351,6 +365,44 @@
     makeTech(44),                         // 3 tech panel
     makeDoor(55),                         // 4 door
   ];
+
+  // Floor texture (kept out of textures[] so wall indices don't shift):
+  // dark concrete slabs with grout lines, speckles and oil stains.
+  function makeFloor(seed) {
+    const rnd = mulberry32(seed);
+    const tex = new Uint32Array(TEX_SIZE * TEX_SIZE);
+    const cells = new Float32Array(4 * 4); // per-slab tint variation
+    for (let i = 0; i < cells.length; i++) cells[i] = rnd();
+    for (let y = 0; y < TEX_SIZE; y++) {
+      for (let x = 0; x < TEX_SIZE; x++) {
+        const n = cells[((y / 16) | 0) * 4 + ((x / 16) | 0)];
+        let v = 46 + n * 26 + rnd() * 10;
+        let c = rgb(v, v * 0.93, v * 0.85);
+        if (x % 16 === 0 || y % 16 === 0) c = rgb(26, 23, 20); // grout
+        tex[y * TEX_SIZE + x] = c;
+      }
+    }
+    // speckles
+    for (let i = 0; i < 110; i++) {
+      const x = (rnd() * TEX_SIZE) | 0, y = (rnd() * TEX_SIZE) | 0;
+      const v = 28 + rnd() * 34;
+      tex[y * TEX_SIZE + x] = rgb(v, v, v * 0.9);
+    }
+    // a few dark oil stains
+    for (let k = 0; k < 4; k++) {
+      const sx = (rnd() * TEX_SIZE) | 0, sy = (rnd() * TEX_SIZE) | 0;
+      const r = 2 + rnd() * 4;
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (dx * dx + dy * dy > r * r) continue;
+          tex[((sy + dy) & 63) * TEX_SIZE + ((sx + dx) & 63)] = rgb(20, 17, 14);
+        }
+      }
+    }
+    return tex;
+  }
+
+  const floorTex = makeFloor(66);
   // ------------------------------------------------------------------
   // Sprites (drawn once into offscreen canvases, cached as pixel data)
   // ------------------------------------------------------------------
@@ -454,6 +506,138 @@
     }
   }
 
+  function drawGuardDeath(ctx, elite, stage) {
+    // stage 0: stagger · 1: crumple · 2: hit the floor · 3: corpse (lying)
+    const S = SPRITE_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    const skin = elite ? "#c9a27a" : "#d8b08a";
+    const body = elite ? "#5a6e8c" : "#6b6b3f";
+    const dark = elite ? "#3d4c63" : "#4c4c2c";
+    const blood = "#7a1410";
+
+    if (stage >= 3) {
+      // corpse: body lying horizontally, blood pool underneath
+      ctx.fillStyle = blood;
+      ctx.fillRect(8, 52, 48, 6);
+      ctx.fillRect(14, 48, 36, 5);
+      // legs (stretched out to one side)
+      ctx.fillStyle = dark;
+      ctx.fillRect(36, 42, 20, 7);
+      // torso
+      ctx.fillStyle = body;
+      ctx.fillRect(16, 40, 22, 12);
+      // arm flopped out
+      ctx.fillRect(20, 50, 14, 5);
+      // head
+      ctx.fillStyle = skin;
+      ctx.fillRect(6, 40, 12, 11);
+      ctx.fillStyle = dark;
+      ctx.fillRect(5, 38, 14, 5); // helmet
+      if (elite) {
+        ctx.fillStyle = "#d4af37";
+        ctx.fillRect(5, 38, 14, 2);
+      }
+      // X eyes
+      ctx.fillStyle = "#201111";
+      ctx.fillRect(8, 44, 2, 2);
+      ctx.fillRect(13, 44, 2, 2);
+      return;
+    }
+
+    // standing-ish stages, progressively lower and tilted
+    const drop = stage === 0 ? 6 : stage === 1 ? 16 : 26; // px the body sinks
+    const tilt = stage === 0 ? 2 : stage === 1 ? 5 : 8;   // px the head leans
+
+    // legs (knees buckling as the body drops)
+    ctx.fillStyle = dark;
+    ctx.fillRect(22, 44 + drop * 0.4, 8, 18 - drop * 0.4);
+    ctx.fillRect(34, 44 + drop * 0.4, 8, 18 - drop * 0.4);
+    // torso
+    ctx.fillStyle = body;
+    ctx.fillRect(18 - tilt * 0.3, 24 + drop, 28, 22 - drop * 0.3);
+    // arms (flailing up at stage 0, dangling after)
+    ctx.fillRect(12 - tilt * 0.3, stage === 0 ? 20 + drop : 26 + drop, 6, 16);
+    ctx.fillRect(46 + tilt * 0.3, stage === 0 ? 22 + drop : 28 + drop, 6, 16);
+    // head
+    ctx.fillStyle = skin;
+    ctx.fillRect(24 - tilt, 8 + drop, 16, 16);
+    ctx.fillStyle = dark;
+    ctx.fillRect(23 - tilt, 6 + drop, 18, 7);
+    if (elite) {
+      ctx.fillStyle = "#d4af37";
+      ctx.fillRect(23 - tilt, 6 + drop, 18, 2);
+    }
+    // eyes (wide / X-ed as it goes down)
+    ctx.fillStyle = "#201111";
+    if (stage === 2) {
+      ctx.fillRect(26 - tilt, 14 + drop, 4, 2);
+      ctx.fillRect(34 - tilt, 14 + drop, 4, 2);
+    } else {
+      ctx.fillRect(27 - tilt, 15 + drop, 3, 3);
+      ctx.fillRect(34 - tilt, 15 + drop, 3, 3);
+    }
+    // blood spurt on the two later stages
+    if (stage >= 1) {
+      ctx.fillStyle = blood;
+      ctx.fillRect(20 - tilt, 22 + drop, 6, 4);
+      ctx.fillRect(38 + tilt * 0.3, 30 + drop, 5, 3);
+    }
+  }
+
+  function drawShotgunPickup(ctx) {
+    const S = SPRITE_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    // wooden rack
+    ctx.fillStyle = "#5c4222";
+    ctx.fillRect(10, 46, 44, 8);
+    ctx.fillRect(12, 54, 6, 6);
+    ctx.fillRect(46, 54, 6, 6);
+    // twin barrels (pointing up-left)
+    ctx.fillStyle = "#4a4a52";
+    ctx.fillRect(18, 14, 7, 34);
+    ctx.fillRect(27, 14, 7, 34);
+    ctx.fillStyle = "#6a6a74";
+    ctx.fillRect(18, 14, 7, 4);
+    ctx.fillRect(27, 14, 7, 4);
+    // pump + stock (wood)
+    ctx.fillStyle = "#8a5a2c";
+    ctx.fillRect(16, 40, 20, 8);
+    ctx.beginPath();
+    ctx.moveTo(34, 44);
+    ctx.lineTo(50, 52);
+    ctx.lineTo(46, 58);
+    ctx.lineTo(32, 50);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawMGPickup(ctx) {
+    const S = SPRITE_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    // ammo box base
+    ctx.fillStyle = "#3d4c33";
+    ctx.fillRect(12, 44, 40, 14);
+    ctx.fillStyle = "#2c3826";
+    ctx.fillRect(12, 44, 40, 3);
+    // gun body (blocky SMG)
+    ctx.fillStyle = "#333";
+    ctx.fillRect(16, 26, 30, 12);
+    // barrel + muzzle
+    ctx.fillStyle = "#555";
+    ctx.fillRect(46, 29, 12, 6);
+    ctx.fillStyle = "#222";
+    ctx.fillRect(56, 27, 4, 10);
+    // top handle / carry grip
+    ctx.fillStyle = "#444";
+    ctx.fillRect(24, 18, 14, 8);
+    // magazine
+    ctx.fillStyle = "#2a2a2a";
+    ctx.fillRect(24, 38, 8, 12);
+    // stock
+    ctx.fillStyle = "#6a4a26";
+    ctx.fillRect(8, 28, 8, 8);
+  }
+
   function spriteFromDraw(drawFn) {
     const cv = document.createElement("canvas");
     cv.width = SPRITE_SIZE;
@@ -464,23 +648,30 @@
   }
 
   function makeGuardSprites(elite) {
-    return [
-      spriteFromDraw((c) => drawGuard(c, elite, false)),
-      spriteFromDraw((c) => drawGuard(c, elite, true)),
-    ];
+    return {
+      idle: spriteFromDraw((c) => drawGuard(c, elite, false)),
+      hurt: spriteFromDraw((c) => drawGuard(c, elite, true)),
+      // death anim: stagger → crumple → collapse → corpse
+      death: [0, 1, 2, 3].map((st) =>
+        spriteFromDraw((c) => drawGuardDeath(c, elite, st))
+      ),
+    };
   }
 
   const guardSprites = makeGuardSprites(false);
   const eliteSprites = makeGuardSprites(true);
   const healthSprite = spriteFromDraw(drawHealth);
   const ammoSprite = spriteFromDraw(drawAmmo);
+  const shotgunSprite = spriteFromDraw(drawShotgunPickup);
+  const mgSprite = spriteFromDraw(drawMGPickup);
+  const DEATH_ANIM_TIME = 0.55; // seconds of collapse before becoming a corpse
   const exitSpriteOff = spriteFromDraw((c) => drawExit(c, false));
   const exitSpriteOn = spriteFromDraw((c) => drawExit(c, true));
 
-  // --- weapon (hand + pistol), drawn at screen res each frame ---
+  // --- weapons (hand + gun), drawn at screen res each frame ---
   const WEAPON_SIZE = 160;
 
-  function drawWeaponBase(ctx) {
+  function drawWeaponBase(ctx, kind) {
     const S = WEAPON_SIZE;
     ctx.clearRect(0, 0, S, S);
     // arm (from bottom-right toward center)
@@ -501,6 +692,59 @@
     ctx.lineTo(S * 0.78, S * 0.78);
     ctx.closePath();
     ctx.fill();
+
+    if (kind === "shotgun") {
+      // wooden stock
+      ctx.fillStyle = "#7a4a24";
+      ctx.fillRect(S * 0.54, S * 0.52, S * 0.13, S * 0.2);
+      // receiver
+      ctx.fillStyle = "#3a3a3a";
+      ctx.fillRect(S * 0.5, S * 0.34, S * 0.2, S * 0.2);
+      // twin barrels pointing up-away
+      ctx.fillStyle = "#4a4a52";
+      ctx.fillRect(S * 0.52, S * 0.08, S * 0.07, S * 0.28);
+      ctx.fillRect(S * 0.61, S * 0.08, S * 0.07, S * 0.28);
+      // muzzle
+      ctx.fillStyle = "#222";
+      ctx.fillRect(S * 0.52, S * 0.05, S * 0.16, S * 0.04);
+      // wooden pump
+      ctx.fillStyle = "#8a5a2c";
+      ctx.fillRect(S * 0.5, S * 0.29, S * 0.2, S * 0.07);
+      // support hand on the pump
+      ctx.fillStyle = "#d8a68a";
+      ctx.fillRect(S * 0.5, S * 0.44, S * 0.2, S * 0.13);
+      ctx.fillStyle = "#b8866a";
+      ctx.fillRect(S * 0.5, S * 0.5, S * 0.2, S * 0.03);
+      return;
+    }
+
+    if (kind === "mg") {
+      // wooden stock
+      ctx.fillStyle = "#5a3a1c";
+      ctx.fillRect(S * 0.62, S * 0.56, S * 0.13, S * 0.13);
+      // boxy receiver
+      ctx.fillStyle = "#2e2e2e";
+      ctx.fillRect(S * 0.44, S * 0.34, S * 0.3, S * 0.18);
+      // barrel + muzzle brake
+      ctx.fillStyle = "#555";
+      ctx.fillRect(S * 0.55, S * 0.12, S * 0.08, S * 0.24);
+      ctx.fillStyle = "#222";
+      ctx.fillRect(S * 0.53, S * 0.07, S * 0.12, S * 0.06);
+      // carry handle
+      ctx.fillStyle = "#444";
+      ctx.fillRect(S * 0.47, S * 0.26, S * 0.16, S * 0.06);
+      // magazine
+      ctx.fillStyle = "#2a2a2a";
+      ctx.fillRect(S * 0.5, S * 0.52, S * 0.09, S * 0.15);
+      // hand on the grip
+      ctx.fillStyle = "#d8a68a";
+      ctx.fillRect(S * 0.6, S * 0.48, S * 0.18, S * 0.13);
+      ctx.fillStyle = "#b8866a";
+      ctx.fillRect(S * 0.6, S * 0.54, S * 0.18, S * 0.03);
+      return;
+    }
+
+    // pistol (default)
     // pistol grip
     ctx.fillStyle = "#2b2b2b";
     ctx.fillRect(S * 0.55, S * 0.42, S * 0.14, S * 0.24);
@@ -519,10 +763,12 @@
     ctx.fillRect(S * 0.52, S * 0.56, S * 0.2, S * 0.03);
   }
 
-  function drawMuzzleFlash(ctx) {
+  function drawMuzzleFlash(ctx, kind) {
     const S = WEAPON_SIZE;
     ctx.clearRect(0, 0, S, S);
-    const cx = S * 0.58, cy = S * 0.1;
+    // flash sits at the muzzle of each weapon
+    const cx = S * (kind === "shotgun" ? 0.6 : kind === "mg" ? 0.59 : 0.58);
+    const cy = S * (kind === "shotgun" ? 0.05 : kind === "mg" ? 0.08 : 0.1);
     // starburst
     ctx.fillStyle = "#fff6c8";
     ctx.beginPath();
@@ -549,8 +795,16 @@
     return cv;
   }
 
-  const weaponCanvas = makeWeaponCanvas(drawWeaponBase);
-  const flashCanvas = makeWeaponCanvas(drawMuzzleFlash);
+  const weaponCanvases = {
+    pistol: makeWeaponCanvas((c) => drawWeaponBase(c, "pistol")),
+    shotgun: makeWeaponCanvas((c) => drawWeaponBase(c, "shotgun")),
+    mg: makeWeaponCanvas((c) => drawWeaponBase(c, "mg")),
+  };
+  const flashCanvases = {
+    pistol: makeWeaponCanvas((c) => drawMuzzleFlash(c, "pistol")),
+    shotgun: makeWeaponCanvas((c) => drawMuzzleFlash(c, "shotgun")),
+    mg: makeWeaponCanvas((c) => drawMuzzleFlash(c, "mg")),
+  };
 
   // ------------------------------------------------------------------
   // Canvas + render buffers
@@ -594,6 +848,9 @@
     fireAnim: 0,     // recoil/flash timer
     hurtT: 0,
     bobPhase: 0,
+    weapons: { pistol: true, shotgun: false, mg: false },
+    weapon: "pistol",
+    firingHeld: false, // fire button / space held down (auto-fire weapons)
   };
 
   const FOV_TAN = 0.66; // ~66deg vertical-ish classic feel
@@ -634,6 +891,9 @@
     player.fireAnim = 0;
     player.hurtT = 0;
     player.bobPhase = 0;
+    player.weapons = { pistol: true, shotgun: false, mg: false };
+    player.weapon = "pistol";
+    player.firingHeld = false;
     loadAndStartLevel(0);
   }
 
@@ -655,7 +915,7 @@
         Math.hypot(player.x - cx, player.y - cy) < DOOR_TRIGGER_DIST;
       if (!triggered) {
         for (const e of enemies) {
-          if (e.hp <= 0 || e.state !== "alert") continue;
+          if (e.dead || e.state !== "alert") continue;
           if (Math.hypot(e.x - cx, e.y - cy) < DOOR_TRIGGER_DIST) {
             triggered = true;
             break;
@@ -688,13 +948,20 @@
     keys.add(e.code);
     if (e.code === "Space" || e.code === "Enter") {
       e.preventDefault();
+      player.firingHeld = true; // held = auto-fire (matters for the M.GUN)
       tryFire();
     }
+    if (e.code === "Digit1") switchWeapon("pistol");
+    if (e.code === "Digit2") switchWeapon("shotgun");
+    if (e.code === "Digit3") switchWeapon("mg");
     if (e.code === "KeyR" && gameState !== "playing") resetGame();
     // iOS/desktop audio unlock on first input
     unlockAudio();
   });
-  window.addEventListener("keyup", (e) => keys.delete(e.code));
+  window.addEventListener("keyup", (e) => {
+    keys.delete(e.code);
+    if (e.code === "Space" || e.code === "Enter") player.firingHeld = false;
+  });
 
   // ------------------------------------------------------------------
   // Input — touch (virtual joystick + look drag + fire button)
@@ -716,6 +983,7 @@
   const stickZone = document.getElementById("stick-zone");
   const lookZone = document.getElementById("look-zone");
   const fireBtn = document.getElementById("fire-btn");
+  const weaponBtn = document.getElementById("weapon-btn");
 
   function placeStick(x, y) {
     stickBase.style.display = "block";
@@ -802,17 +1070,39 @@
   fireBtn.addEventListener("touchstart", (e) => {
     e.preventDefault();
     unlockAudio();
+    player.firingHeld = true;
     tryFire();
   }, { passive: false });
 
-  // Mouse fallback for desktop testing (click to fire, drag to turn)
+  const endFire = (e) => {
+    e.preventDefault();
+    player.firingHeld = false;
+  };
+  fireBtn.addEventListener("touchend", endFire, { passive: false });
+  fireBtn.addEventListener("touchcancel", endFire, { passive: false });
+
+  // weapon swap button (touch): cycles through unlocked weapons
+  if (weaponBtn) {
+    weaponBtn.addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      unlockAudio();
+      cycleWeapon();
+    }, { passive: false });
+  }
+
+  // Mouse fallback for desktop testing (click/hold to fire, drag to turn)
   let mouseDown = false, mouseLastX = 0;
   canvas.addEventListener("mousedown", (e) => {
     mouseDown = true;
     mouseLastX = e.clientX;
     unlockAudio();
+    player.firingHeld = true;
+    tryFire();
   });
-  window.addEventListener("mouseup", () => { mouseDown = false; });
+  window.addEventListener("mouseup", () => {
+    mouseDown = false;
+    player.firingHeld = false;
+  });
   window.addEventListener("mousemove", (e) => {
     if (!mouseDown) return;
     player.angle += (e.clientX - mouseLastX) * 0.005;
@@ -851,6 +1141,11 @@
 
   const sfx = {
     fire: () => blip(220, 0.12, "square", 0.15, 60),
+    shotgun: () => {
+      blip(120, 0.25, "sawtooth", 0.25, 35);
+      blip(85, 0.32, "square", 0.18, 28);
+    },
+    mgFire: () => blip(300, 0.06, "square", 0.12, 90),
     click: () => blip(900, 0.04, "square", 0.08, 700),
     hit: () => blip(160, 0.1, "sawtooth", 0.2, 80),
     hurt: () => blip(110, 0.25, "sawtooth", 0.25, 50),
@@ -871,10 +1166,35 @@
   };
 
   // ------------------------------------------------------------------
-  // Shooting
+  // Weapons + Shooting
   // ------------------------------------------------------------------
+  const WEAPONS = {
+    // dmg = per-pellet random range; cd = seconds between shots;
+    // pellets > 1 with spread = shotgun-style cone; recoil = flash/recoil timer
+    pistol:  { name: "PISTOL",  dmgMin: 25, dmgMax: 40, cd: 0.35, pellets: 1, spread: 0,     recoil: 0.12 },
+    shotgun: { name: "SHOTGUN", dmgMin: 11, dmgMax: 18, cd: 0.85, pellets: 5, spread: 0.16,  recoil: 0.2 },
+    mg:      { name: "M.GUN",   dmgMin: 10, dmgMax: 17, cd: 0.11, pellets: 1, spread: 0.035, recoil: 0.08 },
+  };
+  const WEAPON_KEYS = ["pistol", "shotgun", "mg"];
+
+  function switchWeapon(kind) {
+    if (!player.weapons[kind] || player.weapon === kind) return;
+    player.weapon = kind;
+    player.fireCd = Math.max(player.fireCd, 0.2); // brief swap delay
+    sfx.click();
+    showMsg(`${WEAPONS[kind].name} EQUIPPED — KEYS 1/2/3 TO SWITCH`, 2);
+  }
+
+  function cycleWeapon() {
+    const owned = WEAPON_KEYS.filter((k) => player.weapons[k]);
+    if (owned.length < 2) return;
+    const i = owned.indexOf(player.weapon);
+    switchWeapon(owned[(i + 1) % owned.length]);
+  }
+
   function tryFire() {
     if (gameState !== "playing" || player.fireCd > 0) return;
+    const w = WEAPONS[player.weapon];
     if (player.ammo <= 0) {
       sfx.click();
       showMsg("OUT OF AMMO — FIND AMMO BOXES", 1.5);
@@ -882,41 +1202,55 @@
       return;
     }
     player.ammo--;
-    player.fireCd = 0.35;
-    player.fireAnim = 0.12;
-    sfx.fire();
+    player.fireCd = w.cd;
+    player.fireAnim = w.recoil;
+    if (player.weapon === "shotgun") sfx.shotgun();
+    else if (player.weapon === "mg") sfx.mgFire();
+    else sfx.fire();
 
-    // hitscan: nearest enemy within a small angular cone, with line of sight
-    let best = null, bestDist = Infinity;
-    for (const e of enemies) {
-      if (e.hp <= 0) continue;
-      const dx = e.x - player.x, dy = e.y - player.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist > 20) continue;
-      const ang = Math.atan2(dy, dx) - player.angle;
-      const wrapped = Math.atan2(Math.sin(ang), Math.cos(ang));
-      const cone = Math.atan2(0.5, dist) + 0.06; // enemy radius tolerance
-      if (Math.abs(wrapped) < cone && dist < bestDist && hasLOS(player.x, player.y, e.x, e.y)) {
-        best = e;
-        bestDist = dist;
-      }
-    }
-    if (best) {
-      best.hp -= 25 + Math.random() * 15;
-      best.hurtT = 0.15;
-      best.state = "alert";
-      if (best.hp <= 0) {
-        player.kills++;
-        player.totalKills++;
-        sfx.kill();
-        if (allGuardsDead()) {
-          sfx.levelClear();
-          showMsg("ALL GUARDS DOWN — REACH THE EXIT!", 4);
+    let hitAny = false, killedAny = false;
+    for (let p = 0; p < w.pellets; p++) {
+      // per-pellet angular jitter — shotgun sprays, pistol/MG aim tight
+      const jitter = w.pellets > 1
+        ? (Math.random() - 0.5) * 2 * w.spread
+        : (Math.random() - 0.5) * w.spread;
+      const aim = player.angle + jitter;
+
+      // hitscan: nearest enemy within a small angular cone, with line of sight
+      let best = null, bestDist = Infinity;
+      for (const e of enemies) {
+        if (e.dead) continue;
+        const dx = e.x - player.x, dy = e.y - player.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 20) continue;
+        const ang = Math.atan2(dy, dx) - aim;
+        const wrapped = Math.atan2(Math.sin(ang), Math.cos(ang));
+        const cone = Math.atan2(0.5, dist) + 0.06; // enemy radius tolerance
+        if (Math.abs(wrapped) < cone && dist < bestDist && hasLOS(player.x, player.y, e.x, e.y)) {
+          best = e;
+          bestDist = dist;
         }
-      } else {
-        sfx.hit();
+      }
+      if (best) {
+        hitAny = true;
+        best.hp -= w.dmgMin + Math.random() * (w.dmgMax - w.dmgMin);
+        best.hurtT = 0.15;
+        best.state = "alert";
+        if (best.hp <= 0 && !best.dead) {
+          best.dead = true;
+          best.deathT = 0;
+          killedAny = true;
+          player.kills++;
+          player.totalKills++;
+          sfx.kill();
+          if (allGuardsDead()) {
+            sfx.levelClear();
+            showMsg("ALL GUARDS DOWN — REACH THE EXIT!", 4);
+          }
+        }
       }
     }
+    if (hitAny && !killedAny) sfx.hit();
   }
 
   function hasLOS(x0, y0, x1, y1) {
@@ -941,10 +1275,23 @@
         if (player.hp >= 100) continue; // don't waste it at full health
         player.hp = Math.min(100, player.hp + 25);
         showMsg("+25 HEALTH", 1.5);
-      } else {
+      } else if (p.type === "ammo") {
         if (player.ammo >= MAX_AMMO) continue;
         player.ammo = Math.min(MAX_AMMO, player.ammo + 25);
         showMsg("+25 AMMO", 1.5);
+      } else {
+        // weapon pickup — equip it if it's new, otherwise top up ammo
+        const kind = p.type === "shotgun" ? "shotgun" : "mg";
+        const w = WEAPONS[kind];
+        if (!player.weapons[kind]) {
+          player.weapons[kind] = true;
+          player.weapon = kind;
+          player.ammo = Math.min(MAX_AMMO, player.ammo + 10);
+          showMsg(`${w.name} ACQUIRED! ${kind === "shotgun" ? "KEY 2" : "KEY 3"} TO SWITCH`, 2.5);
+        } else {
+          player.ammo = Math.min(MAX_AMMO, player.ammo + 15);
+          showMsg(`+15 AMMO (${w.name})`, 1.5);
+        }
       }
       p.taken = true;
       sfx.pickup();
@@ -993,6 +1340,9 @@
     player.hurtT = Math.max(0, player.hurtT - dt);
     if (msgTimer > 0) msgTimer -= dt;
 
+    // hold-to-fire (auto weapons keep shooting while the button/space is down)
+    if (player.firingHeld) tryFire();
+
     // --- movement ---
     let fwd = 0, strafe = 0, rot = 0;
     if (keys.has("KeyW") || keys.has("ArrowUp")) fwd += 1;
@@ -1021,7 +1371,10 @@
 
     // --- enemies ---
     for (const e of enemies) {
-      if (e.hp <= 0) continue;
+      if (e.dead) {
+        e.deathT += dt; // collapse anim plays, then the corpse persists
+        continue;
+      }
       e.hurtT = Math.max(0, e.hurtT - dt);
       e.attackCd = Math.max(0, e.attackCd - dt);
 
@@ -1071,8 +1424,6 @@
   // ------------------------------------------------------------------
   const CEIL_TOP = rgb(70, 80, 95);
   const CEIL_BOT = rgb(35, 40, 50);
-  const FLOOR_TOP = rgb(30, 26, 22);
-  const FLOOR_BOT = rgb(75, 66, 55);
 
   function shadeColor(c, factor) {
     // pixel layout: bits 0-7 = R, 8-15 = G, 16-23 = B
@@ -1104,19 +1455,51 @@
     const bob = Math.sin(player.bobPhase) * 2.2;
     const horizon = (H / 2 + bob) | 0;
 
-    // --- ceiling & floor: gradient bands (cheap, looks decent) ---
+    // --- ceiling: gradient bands (cheap, looks decent) ---
     const bands = 24;
     for (let b = 0; b < bands; b++) {
       const y0 = Math.floor((b / bands) * H);
       const y1 = Math.floor(((b + 1) / bands) * H);
+      if (y0 >= horizon) break; // below the horizon is floor-cast instead
       const t = b / (bands - 1);
-      const isTop = y0 < horizon;
-      const c = isTop
-        ? lerpColor(CEIL_TOP, CEIL_BOT, t)
-        : lerpColor(FLOOR_TOP, FLOOR_BOT, t);
-      for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) {
+      const c = lerpColor(CEIL_TOP, CEIL_BOT, t);
+      for (let y = Math.max(0, y0); y < Math.min(H, Math.min(y1, horizon)); y++) {
         const row = y * W;
         buf32.fill(c, row, row + W);
+      }
+    }
+    // --- floor: textured floor casting below the horizon ---
+    {
+      const rayDirX0 = dirX - planeX, rayDirY0 = dirY - planeY;
+      const rayDirX1 = dirX + planeX, rayDirY1 = dirY + planeY;
+      const farC = shadeColor(rgb(24, 21, 18), 1);
+      for (let y = Math.max(0, horizon); y < H; y++) {
+        const dy = y - horizon;
+        const row = y * W;
+        if (dy <= 0) {
+          // exactly at the horizon: infinitely far — fade to dark
+          buf32.fill(farC, row, row + W);
+          continue;
+        }
+        const rowDistance = projDist / (2 * dy);
+        if (rowDistance > 26) {
+          buf32.fill(farC, row, row + W); // beyond shading range
+          continue;
+        }
+        const stepX = (rowDistance * (rayDirX1 - rayDirX0)) / W;
+        const stepY = (rowDistance * (rayDirY1 - rayDirY0)) / W;
+        let fx = player.x + rowDistance * rayDirX0;
+        let fy = player.y + rowDistance * rayDirY0;
+        let shade = 1 / (1 + rowDistance * rowDistance * 0.045);
+        shade = Math.min(1, shade * 1.6);
+        for (let x = 0; x < W; x++) {
+          // wrap handles negative coords via two's-complement masking
+          const tx = ((fx * TEX_SIZE) | 0) & (TEX_SIZE - 1);
+          const ty = ((fy * TEX_SIZE) | 0) & (TEX_SIZE - 1);
+          buf32[row + x] = shadeColor(floorTex[(ty << 6) + tx], shade);
+          fx += stepX;
+          fy += stepY;
+        }
       }
     }
 
@@ -1227,20 +1610,33 @@
     // --- billboards: enemies, pickups, exit (back-to-front) ---
     const sprites = [];
     for (const e of enemies) {
-      if (e.hp <= 0) continue;
+      const gs = e.elite ? eliteSprites : guardSprites;
+      if (e.dead) {
+        // collapse animation, then the corpse stays on the floor forever
+        let data;
+        if (e.deathT < DEATH_ANIM_TIME) {
+          const stage = Math.min(2, ((e.deathT / DEATH_ANIM_TIME) * 3) | 0);
+          data = gs.death[stage];
+        } else {
+          data = gs.death[3];
+        }
+        sprites.push({ x: e.x, y: e.y, data, hFrac: 1, bottom: true });
+        continue;
+      }
       sprites.push({
         x: e.x, y: e.y,
-        data: (e.elite ? eliteSprites : guardSprites)[e.hurtT > 0 ? 1 : 0],
+        data: gs[e.hurtT > 0 ? "hurt" : "idle"],
         hFrac: 1, bottom: false,
       });
     }
     for (const p of pickups) {
       if (p.taken) continue;
-      sprites.push({
-        x: p.x, y: p.y,
-        data: p.type === "health" ? healthSprite : ammoSprite,
-        hFrac: 0.4, bottom: true,
-      });
+      let data, hFrac = 0.4;
+      if (p.type === "health") data = healthSprite;
+      else if (p.type === "ammo") data = ammoSprite;
+      else if (p.type === "shotgun") { data = shotgunSprite; hFrac = 0.5; }
+      else { data = mgSprite; hFrac = 0.45; }
+      sprites.push({ x: p.x, y: p.y, data, hFrac, bottom: true });
     }
     if (exitPos) {
       const active = allGuardsDead();
@@ -1312,8 +1708,9 @@
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
     // muzzle flash lights up the room briefly
-    if (player.fireAnim > 0.06) {
-      ctx.fillStyle = `rgba(255,220,130,${((player.fireAnim - 0.06) / 0.06) * 0.1})`;
+    const wRecoil = WEAPONS[player.weapon].recoil;
+    if (player.fireAnim > wRecoil * 0.5) {
+      ctx.fillStyle = `rgba(255,220,130,${((player.fireAnim - wRecoil * 0.5) / (wRecoil * 0.5)) * 0.1})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
   }
@@ -1323,19 +1720,20 @@
     const s = ch / 400;
     const size = 240 * s;
     const barH = 46 * s;
+    const w = WEAPONS[player.weapon];
 
     // sway: walk bob + gentle idle sway; recoil pushes the gun down
     const moving = Math.abs(Math.sin(player.bobPhase)) > 0.01;
     const swayX = (moving ? Math.sin(player.bobPhase) * 7 * s : Math.sin(nowSec * 1.4) * 1.6 * s);
     const swayY = (moving ? Math.abs(Math.cos(player.bobPhase)) * 5 * s : Math.sin(nowSec * 1.4 + 1) * 1.2 * s);
-    const recoil = (player.fireAnim / 0.12) * 22 * s;
+    const recoil = (player.fireAnim / w.recoil) * 22 * s;
 
     const x = cw / 2 - size / 2 + swayX;
     const y = ch - barH - size * 0.94 + swayY + recoil;
 
-    ctx.drawImage(weaponCanvas, x, y, size, size);
-    if (player.fireAnim > 0.06) {
-      ctx.drawImage(flashCanvas, x, y, size, size);
+    ctx.drawImage(weaponCanvases[player.weapon], x, y, size, size);
+    if (player.fireAnim > w.recoil * 0.5) {
+      ctx.drawImage(flashCanvases[player.weapon], x, y, size, size);
     }
   }
 
@@ -1365,10 +1763,14 @@
     ctx.fillStyle = "#e8d8b0";
     ctx.fillText(`KILLS ${player.kills}/${levelEnemiesTotal}`, cw / 2, ch - barH + 12 * s);
 
-    // ammo
+    // ammo + current weapon
     ctx.textAlign = "right";
     ctx.fillStyle = player.ammo > 10 ? "#e8d8b0" : "#ff9040";
-    ctx.fillText(`AMMO ${player.ammo}`, cw - 14 * s, ch - barH + 12 * s);
+    ctx.fillText(`AMMO ${player.ammo}`, cw - 14 * s, ch - barH + 5 * s);
+    ctx.font = font(13);
+    ctx.fillStyle = "#c8b88a";
+    ctx.fillText(WEAPONS[player.weapon].name, cw - 14 * s, ch - barH + 28 * s);
+    ctx.font = font(20);
 
     // level indicator (top-left)
     ctx.font = font(15);
@@ -1396,7 +1798,7 @@
       ctx.font = font(13);
       ctx.textAlign = "center";
       ctx.fillStyle = "rgba(232,216,176,0.55)";
-      ctx.fillText("WASD/arrows move · click-drag or ←/→ turn · space/click fire · doors open as you approach", cw / 2, ch - barH - 20 * s);
+      ctx.fillText("WASD/arrows move · click-drag or ←/→ turn · space/click fire (hold for auto) · 1/2/3 switch weapons · doors open as you approach", cw / 2, ch - barH - 20 * s);
     }
 
     // minimap
@@ -1419,11 +1821,15 @@
         ctx.fillRect(ox + x * cell, oy + y * cell, cell, cell);
       }
     }
-    // pickups
+    // pickups (weapons get bigger, colored dots)
     for (const p of pickups) {
       if (p.taken) continue;
-      ctx.fillStyle = p.type === "health" ? "#ffffff" : "#ffd24a";
-      ctx.fillRect(ox + p.x * cell - s, oy + p.y * cell - s, 2 * s, 2 * s);
+      ctx.fillStyle =
+        p.type === "health" ? "#ffffff" :
+        p.type === "ammo" ? "#ffd24a" :
+        p.type === "shotgun" ? "#ff9040" : "#60d0ff";
+      const sz = p.type === "health" || p.type === "ammo" ? 2 * s : 3 * s;
+      ctx.fillRect(ox + p.x * cell - sz / 2, oy + p.y * cell - sz / 2, sz, sz);
     }
     // exit (pulsing green when active)
     if (exitPos) {
@@ -1433,10 +1839,9 @@
         : "#2a5a38";
       ctx.fillRect(ox + exitPos.x * cell - 1.5 * s, oy + exitPos.y * cell - 1.5 * s, 3 * s, 3 * s);
     }
-    // enemies as red dots
-    ctx.fillStyle = "#ff4030";
+    // enemies as red dots, corpses as dark ones
     for (const e of enemies) {
-      if (e.hp <= 0) continue;
+      ctx.fillStyle = e.dead ? "#5a2018" : "#ff4030";
       ctx.fillRect(ox + e.x * cell - s, oy + e.y * cell - s, 2 * s, 2 * s);
     }
     // player
@@ -1464,6 +1869,41 @@
     e.preventDefault();
     resetGame();
   }, { passive: false });
+
+  // ------------------------------------------------------------------
+  // iPhone install hint — "Add to Home Screen" + rotate-to-landscape
+  // Shown only on iOS Safari (not when already installed as a PWA).
+  // ------------------------------------------------------------------
+  const installHint = document.getElementById("install-hint");
+  const installHintText = document.getElementById("install-hint-text");
+  const installHintBtn = document.getElementById("install-hint-btn");
+
+  const isIOS =
+    /iphone|ipad|ipod/i.test(navigator.userAgent || "") ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isStandalone =
+    !!(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+    navigator.standalone === true;
+
+  function hideInstallHint() {
+    installHint.classList.add("hidden");
+  }
+
+  if (installHint && isTouchDevice && isIOS && !isStandalone) {
+    installHintText.textContent =
+      "WOLF3D.JS — BEST ON YOUR HOME SCREEN\n\n" +
+      "1. Rotate your device to LANDSCAPE (side to side)\n" +
+      "2. Tap the Share button (square with an up arrow)\n" +
+      '3. Tap "Add to Home Screen", then tap Add\n\n' +
+      "Launch it from the home screen for a fullscreen,\n" +
+      "app-like experience — no browser bars.";
+    installHint.classList.remove("hidden");
+    installHintBtn.addEventListener("click", hideInstallHint);
+    installHintBtn.addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      hideInstallHint();
+    }, { passive: false });
+  }
 
   // ------------------------------------------------------------------
   // Main loop
