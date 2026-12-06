@@ -7,8 +7,12 @@ A Wolfenstein 3D-style raycaster that runs in any browser — on your Mac and on
 ## Features
 
 - DDA raycasting engine with procedurally generated textures (red brick, stone, mossy stone, tech panels, doors) — no image assets
+- **3 levels** with a name, exit portal, and level progression — clear all guards on a level to unlock its exit
+- **Openable doors** — they slide open as you approach (player or alerted enemies can trigger them) and close behind you
+- **Pickups** — health packs and ammo boxes scattered through the maps
+- Visible hand-and-pistol weapon with walk sway, recoil, and muzzle flash
 - Billboard enemy sprites (guards + elites) with alert/chase AI and melee attacks
-- Hitscan shooting, health/kills HUD, live minimap, head-bob, hurt flash
+- Hitscan shooting with limited ammo, health/kills/ammo HUD, live minimap, head-bob, hurt flash
 - Procedural WebAudio sound effects (unlocked on first tap, as iOS requires)
 - Touch controls: virtual joystick, swipe-to-look, fire button
 - PWA manifest — installable to the iPhone home screen, runs fullscreen
@@ -42,7 +46,9 @@ Then open http://localhost:3000 (or :8000).
 
 ## Goal
 
-Find and destroy all 7 guards hidden in the facility. Elite guards (blue) hit harder and take more damage than regular guards (green).
+Fight through 3 levels of the facility. Destroy every guard on a level to unlock its glowing green exit, then step through to advance. Watch your ammo — health packs and ammo boxes are hidden around each map. Elite guards (blue, gold trim) hit harder and take more damage than regular guards (green).
+
+Levels: **1. BREAKOUT** → **2. THE CROSSROADS** → **3. THE GAUNTLET**
 
 ## Project structure
 
@@ -66,8 +72,8 @@ node smoke-test.cjs
 
 It verifies:
 
-- Map validity (row lengths, known characters)
-- **Map connectivity** — flood-fill from the player spawn; every enemy must be reachable (doors count as solid, since they can't be opened yet)
+- Every level's validity (row lengths, known characters)
+- **Map connectivity** — flood-fill from the player spawn on each level; every enemy, pickup, and the exit must be reachable (doors count as walkable, since they open automatically)
 - 180 frames of simulated input (move, turn, fire) without runtime errors
 - The render buffer contains real imagery (color variety, non-blank)
 
@@ -83,6 +89,7 @@ Pages rebuilds within ~a minute.
 
 ## Known limitations / ideas
 
-- Doors are solid decorative walls — walk-into-open or a "use" key would be more Wolf3D-faithful
-- No pickups (health/ammo), single map
-- Enemies use simple straight-line chasing; no pathfinding around corners
+- One weapon (pistol); machine gun / shotgun would be a natural next step
+- No enemy pathfinding around corners — guards beeline toward you
+- No death animations; guards vanish when killed
+- Gradient floor/ceiling instead of mapped textures

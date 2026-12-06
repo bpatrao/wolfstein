@@ -5,50 +5,63 @@ const path = require("path");
 
 const src = fs.readFileSync(path.join(__dirname, "js/game.js"), "utf8");
 
-// --- map connectivity check: flood-fill from 'P', all G/E must be reachable ---
-const mapMatch = src.match(/const MAP_SRC = \[([\s\S]*?)\];/);
-if (!mapMatch) {
-  console.error("MAP_FAIL: could not find MAP_SRC in game.js");
+// --- map connectivity check per level: flood-fill from 'P' ---
+const levelBlocks = [...src.matchAll(/src: \[([\s\S]*?)\]/g)];
+if (!levelBlocks.length) {
+  console.error("MAP_FAIL: could not find any level 'src' arrays in game.js");
   process.exit(1);
 }
-const mapRows = [...mapMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-const mw = mapRows[0].length;
-for (const [i, r] of mapRows.entries()) {
-  if (r.length !== mw) {
-    console.error(`MAP_FAIL: row ${i} length ${r.length} != ${mw}`);
+let totalEnemies = 0;
+levelBlocks.forEach((block, li) => {
+  const mapRows = [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  if (!mapRows.length) {
+    console.error(`MAP_FAIL: level ${li} has no rows`);
     process.exit(1);
   }
-}
-let px = -1, py = -1;
-const enemyCells = [];
-for (let y = 0; y < mapRows.length; y++) {
-  for (let x = 0; x < mw; x++) {
-    const c = mapRows[y][x];
-    if (c === "P") { px = x; py = y; }
-    if (c === "G" || c === "E") enemyCells.push([x, y]);
+  const mw = mapRows[0].length;
+  for (const [i, r] of mapRows.entries()) {
+    if (r.length !== mw) {
+      console.error(`MAP_FAIL: level ${li} row ${i} length ${r.length} != ${mw}`);
+      process.exit(1);
+    }
   }
-}
-// doors are solid in-game (can't be opened yet), so treat them as walls here
-const walkable = (c) => c !== "#" && c !== "D";
-const seen = new Set([`${px},${py}`]);
-const queue = [[px, py]];
-while (queue.length) {
-  const [cx, cy] = queue.shift();
-  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-    const nx = cx + dx, ny = cy + dy;
-    const key = `${nx},${ny}`;
-    if (nx < 0 || ny < 0 || nx >= mw || ny >= mapRows.length || seen.has(key)) continue;
-    if (!walkable(mapRows[ny][nx])) continue;
-    seen.add(key);
-    queue.push([nx, ny]);
+  let px = -1, py = -1, ex = -1, ey = -1;
+  const targets = [];
+  for (let y = 0; y < mapRows.length; y++) {
+    for (let x = 0; x < mw; x++) {
+      const c = mapRows[y][x];
+      if (c === "P") { px = x; py = y; }
+      if (c === "X") { ex = x; ey = y; }
+      if ("GEha".includes(c)) targets.push([x, y, c]);
+      if (c === "G" || c === "E") totalEnemies++;
+    }
   }
-}
-const unreachable = enemyCells.filter(([x, y]) => !seen.has(`${x},${y}`));
-if (unreachable.length) {
-  console.error(`MAP_FAIL: ${unreachable.length} enemy position(s) unreachable from player start: ${unreachable.map(([x, y]) => `(${x},${y})`).join(" ")}`);
-  process.exit(1);
-}
-console.log(`MAP_OK — ${enemyCells.length} enemies all reachable from spawn`);
+  if (px < 0) { console.error(`MAP_FAIL: level ${li} has no player start`); process.exit(1); }
+  if (ex < 0) { console.error(`MAP_FAIL: level ${li} has no exit`); process.exit(1); }
+  // doors now open automatically when approached, so treat them as walkable
+  const walkable = (c) => c !== "#";
+  const seen = new Set([`${px},${py}`]);
+  const queue = [[px, py]];
+  while (queue.length) {
+    const [cx, cy] = queue.shift();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx, ny = cy + dy;
+      const key = `${nx},${ny}`;
+      if (nx < 0 || ny < 0 || nx >= mw || ny >= mapRows.length || seen.has(key)) continue;
+      if (!walkable(mapRows[ny][nx])) continue;
+      seen.add(key);
+      queue.push([nx, ny]);
+    }
+  }
+  const unreachable = targets.filter(([x, y]) => !seen.has(`${x},${y}`));
+  if (!seen.has(`${ex},${ey}`)) unreachable.push([ex, ey, "X"]);
+  if (unreachable.length) {
+    console.error(`MAP_FAIL: level ${li} — ${unreachable.length} unreachable target(s): ${unreachable.map(([x, y, c]) => `${c}(${x},${y})`).join(" ")}`);
+    process.exit(1);
+  }
+  console.log(`MAP_OK level ${li} — ${targets.length} targets + exit all reachable from spawn`);
+});
+console.log(`MAP_OK — ${levelBlocks.length} levels, ${totalEnemies} enemies total`);
 
 function makeCtx(cv) {
   return {
@@ -61,6 +74,14 @@ function makeCtx(cv) {
     strokeText: () => {},
     fillText: () => {},
     clearRect: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    fill: () => {},
+    arc: () => {},
+    stroke: () => {},
+    strokeRect: () => {},
     save: () => {},
     restore: () => {},
     imageSmoothingEnabled: false,

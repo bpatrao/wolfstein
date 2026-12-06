@@ -2,99 +2,195 @@
    Wolf3D.js — a Wolfenstein 3D-style raycaster in pure Canvas 2D.
    No libraries. DDA raycasting, procedurally generated textures,
    billboard sprites, simple enemy AI, keyboard + touch controls.
+   v2: multiple levels, openable doors, pickups, exit, visible weapon.
    ========================================================================== */
 
 (() => {
   "use strict";
 
   // ------------------------------------------------------------------
-  // Map
+  // Levels
   // ------------------------------------------------------------------
   // Legend: '#' brick, '1' stone, '2' mossy, '3' tech, 'D' door,
-  //         '.' floor, 'P' player start, 'G' guard start, 'E' elite guard
-  const MAP_SRC = [
-    "######################",
-    "#P....#......#.......#",
-    "#..2..#...3..#....G..#",
-    "#.....D......D.......#",
-    "#..1..#......#..E....#",
-    "#.....#......#.......#",
-    "#.3...#..G...#...2...#",
-    "###.#####.####.#######",
-    "#....................#",
-    "#..G...........E.....#",
-    "#....................#",
-    "######.####.####.#####",
-    "#....#......#........#",
-    "#.2..#..G...#...1..E.#",
-    "#....D......D........#",
-    "######################",
+  //         '.' floor, 'P' player start, 'G' guard, 'E' elite guard,
+  //         'h' health pack, 'a' ammo box, 'X' exit
+  const LEVELS = [
+    {
+      name: "BREAKOUT",
+      src: [
+        "######################",
+        "#P....#......#......X#",
+        "#..2..#...3..#....G..#",
+        "#.....D......D.......#",
+        "#..1..#......#..E....#",
+        "#..h..#......#.......#",
+        "#.3...#..G...#...2...#",
+        "###.#####.####.#######",
+        "#....................#",
+        "#..G...a.......E.....#",
+        "#....................#",
+        "######.####.####.#####",
+        "#..a.#......#........#",
+        "#.2..#..G...#...1.hE.#",
+        "#....D......D........#",
+        "######################",
+      ],
+    },
+    {
+      name: "THE CROSSROADS",
+      src: [
+        "######################",
+        "#.P....#....#........#",
+        "#..G...#.h..#...G....#",
+        "#......D....D........#",
+        "#......#....#........#",
+        "###..#######.####..###",
+        "#....................#",
+        "#..a......E......a...#",
+        "#....................#",
+        "###..#######.####..###",
+        "#......#....#........#",
+        "#.E....#.2..#....G...#",
+        "#......D..X.D........#",
+        "#..h...#....#...a....#",
+        "#......#....#........#",
+        "######################",
+      ],
+    },
+    {
+      name: "THE GAUNTLET",
+      src: [
+        "######################",
+        "#P.....#........#...X#",
+        "#..G...#..E.....#....#",
+        "#......D........D....#",
+        "#..a...#...h....#..E.#",
+        "#......#........#....#",
+        "####.#######.#########",
+        "#....................#",
+        "#.E...a......G...a...#",
+        "#....................#",
+        "####.#######.#########",
+        "#......#........#....#",
+        "#..G...#...2....#..h.#",
+        "#......D...E....D....#",
+        "#..h...#........#..a.#",
+        "######################",
+      ],
+    },
   ];
 
-  const MAP_W = MAP_SRC[0].length;
-  const MAP_H = MAP_SRC.length;
+  const DOOR_TEX = 4; // grid value meaning "door"
+  const EMPTY = 255;
+
+  // Runtime map state (rebuilt by loadLevel)
+  let MAP_W = 22, MAP_H = 16;
+  let grid = new Uint8Array(MAP_W * MAP_H);
+  let enemies = [];
+  let pickups = [];
+  let exitPos = null;
+  let startPos = { x: 2.5, y: 2.5 };
+  let levelEnemiesTotal = 0;
+
+  // doorStates: Map cellIndex -> {open: 0..1, timer: seconds until close}
+  const doorStates = new Map();
+
+  function loadLevel(idx) {
+    const src = LEVELS[idx].src;
+    MAP_H = src.length;
+    MAP_W = src[0].length;
+    grid = new Uint8Array(MAP_W * MAP_H);
+    enemies = [];
+    pickups = [];
+    doorStates.clear();
+    exitPos = null;
+
+    for (let y = 0; y < MAP_H; y++) {
+      const row = src[y];
+      if (row.length !== MAP_W) {
+        throw new Error(`Level ${idx} row ${y} has length ${row.length}, expected ${MAP_W}`);
+      }
+      for (let x = 0; x < MAP_W; x++) {
+        const c = row[x];
+        const i = y * MAP_W + x;
+        switch (c) {
+          case "P":
+            startPos = { x: x + 0.5, y: y + 0.5 };
+            grid[i] = EMPTY;
+            break;
+          case "G":
+          case "E":
+            grid[i] = EMPTY;
+            enemies.push({
+              x: x + 0.5,
+              y: y + 0.5,
+              hp: c === "E" ? 60 : 30,
+              speed: c === "E" ? 1.6 : 1.1,
+              elite: c === "E",
+              state: "idle",
+              attackCd: 0,
+              hurtT: 0,
+            });
+            break;
+          case "h":
+            grid[i] = EMPTY;
+            pickups.push({ x: x + 0.5, y: y + 0.5, type: "health", taken: false });
+            break;
+          case "a":
+            grid[i] = EMPTY;
+            pickups.push({ x: x + 0.5, y: y + 0.5, type: "ammo", taken: false });
+            break;
+          case "X":
+            grid[i] = EMPTY;
+            exitPos = { x: x + 0.5, y: y + 0.5 };
+            break;
+          case ".":
+            grid[i] = EMPTY;
+            break;
+          case "D":
+            grid[i] = DOOR_TEX;
+            doorStates.set(i, { open: 0, timer: 0 });
+            break;
+          default: {
+            const t = TILE[c];
+            if (!t) throw new Error(`Unknown map character '${c}' at ${x},${y}`);
+            grid[i] = t.solid ? t.tex : EMPTY;
+          }
+        }
+      }
+    }
+    levelEnemiesTotal = enemies.length;
+  }
 
   const TILE = {
     "#": { tex: 0, solid: true },
     "1": { tex: 1, solid: true },
     "2": { tex: 2, solid: true },
     "3": { tex: 3, solid: true },
-    "D": { tex: 4, solid: true },
-    ".": { tex: -1, solid: false },
   };
-
-  const grid = new Uint8Array(MAP_W * MAP_H); // wall texture index, 255 = empty
-  const enemies = [];
-  let startPos = { x: 2.5, y: 2.5 };
-
-  for (let y = 0; y < MAP_H; y++) {
-    const row = MAP_SRC[y];
-    if (row.length !== MAP_W) {
-      throw new Error(`Map row ${y} has length ${row.length}, expected ${MAP_W}`);
-    }
-    for (let x = 0; x < MAP_W; x++) {
-      const c = row[x];
-      if (c === "P") {
-        startPos = { x: x + 0.5, y: y + 0.5 };
-        grid[y * MAP_W + x] = 255;
-        continue;
-      }
-      if (c === "G" || c === "E") {
-        grid[y * MAP_W + x] = 255;
-        enemies.push({
-          x: x + 0.5,
-          y: y + 0.5,
-          hp: c === "E" ? 60 : 30,
-          speed: c === "E" ? 1.6 : 1.1,
-          elite: c === "E",
-          state: "idle",
-          attackCd: 0,
-          hurtT: 0,
-        });
-        continue;
-      }
-      const t = TILE[c];
-      if (!t) throw new Error(`Unknown map character '${c}' at ${x},${y}`);
-      grid[y * MAP_W + x] = t.solid ? t.tex : 255;
-    }
-  }
 
   function cellAt(mx, my) {
     if (mx < 0 || my < 0 || mx >= MAP_W || my >= MAP_H) return "#";
-    return grid[my * MAP_W + mx] === 255 ? "." : "#";
+    return grid[my * MAP_W + mx];
   }
 
   function isSolid(x, y) {
-    return cellAt(x | 0, y | 0) === "#";
+    const g = cellAt(x | 0, y | 0);
+    if (g === EMPTY) return false;
+    if (g === DOOR_TEX) {
+      const d = doorStates.get((y | 0) * MAP_W + (x | 0));
+      return !(d && d.open > 0.85);
+    }
+    return true;
   }
 
   // ------------------------------------------------------------------
-  // Procedural textures (64x64, stored as Uint32 pixels, ABGR order)
+  // Procedural textures (64x64, stored as Uint32 pixels, R in low byte)
   // ------------------------------------------------------------------
   const TEX_SIZE = 64;
 
   function rgb(r, g, b) {
-    return (255 << 24) | (b << 16) | (g << 8) | r; // little-endian ABGR
+    return (255 << 24) | (b << 16) | (g << 8) | r; // little-endian: R,G,B,A in memory
   }
 
   function clamp8(v) {
@@ -255,9 +351,8 @@
     makeTech(44),                         // 3 tech panel
     makeDoor(55),                         // 4 door
   ];
-
   // ------------------------------------------------------------------
-  // Enemy sprites (drawn once into offscreen canvases)
+  // Sprites (drawn once into offscreen canvases, cached as pixel data)
   // ------------------------------------------------------------------
   const SPRITE_SIZE = 64;
 
@@ -299,21 +394,163 @@
     ctx.fillRect(18, 40, 28, 4);
   }
 
-  function makeSpriteCanvases(elite) {
-    const variants = [false, true]; // normal, hurt-flash
-    return variants.map((hurt) => {
-      const cv = document.createElement("canvas");
-      cv.width = SPRITE_SIZE;
-      cv.height = SPRITE_SIZE;
-      const sctx = cv.getContext("2d", { willReadFrequently: true });
-      drawGuard(sctx, elite, hurt);
-      // cache pixel data once — avoids getImageData per frame
-      return sctx.getImageData(0, 0, SPRITE_SIZE, SPRITE_SIZE).data;
-    });
+  function drawHealth(ctx) {
+    const S = SPRITE_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    // white box
+    ctx.fillStyle = "#e8e4d8";
+    ctx.fillRect(14, 26, 36, 26);
+    ctx.fillStyle = "#b8b4a8";
+    ctx.fillRect(14, 26, 36, 4);
+    // red cross
+    ctx.fillStyle = "#d02020";
+    ctx.fillRect(29, 32, 6, 16);
+    ctx.fillRect(24, 37, 16, 6);
   }
 
-  const guardSprites = makeSpriteCanvases(false);
-  const eliteSprites = makeSpriteCanvases(true);
+  function drawAmmo(ctx) {
+    const S = SPRITE_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    // wooden crate
+    ctx.fillStyle = "#7a5a30";
+    ctx.fillRect(14, 30, 36, 22);
+    ctx.fillStyle = "#5c4222";
+    ctx.fillRect(14, 30, 36, 3);
+    ctx.fillRect(14, 49, 36, 3);
+    ctx.fillRect(14, 30, 3, 22);
+    ctx.fillRect(47, 30, 3, 22);
+    // bullets sticking out the top
+    ctx.fillStyle = "#d4af37";
+    for (let i = 0; i < 4; i++) {
+      ctx.fillRect(20 + i * 7, 22, 4, 10);
+    }
+    ctx.fillStyle = "#8a6d1f";
+    for (let i = 0; i < 4; i++) {
+      ctx.fillRect(20 + i * 7, 22, 4, 3);
+    }
+  }
+
+  function drawExit(ctx, active) {
+    const S = SPRITE_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    // glowing doorway
+    const glow = active ? "#40ff70" : "#3a6a48";
+    const inner = active ? "#a8ffc8" : "#28402f";
+    ctx.fillStyle = "#1a1a1a";
+    ctx.fillRect(16, 8, 32, 52);
+    ctx.fillStyle = glow;
+    ctx.fillRect(18, 10, 28, 48);
+    ctx.fillStyle = inner;
+    ctx.fillRect(22, 14, 20, 44);
+    if (active) {
+      // pulsing rings
+      ctx.strokeStyle = "#d8ffe8";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(26, 22, 12, 28);
+    } else {
+      // lock bar
+      ctx.fillStyle = "#c04030";
+      ctx.fillRect(18, 32, 28, 5);
+    }
+  }
+
+  function spriteFromDraw(drawFn) {
+    const cv = document.createElement("canvas");
+    cv.width = SPRITE_SIZE;
+    cv.height = SPRITE_SIZE;
+    const sctx = cv.getContext("2d", { willReadFrequently: true });
+    drawFn(sctx);
+    return sctx.getImageData(0, 0, SPRITE_SIZE, SPRITE_SIZE).data;
+  }
+
+  function makeGuardSprites(elite) {
+    return [
+      spriteFromDraw((c) => drawGuard(c, elite, false)),
+      spriteFromDraw((c) => drawGuard(c, elite, true)),
+    ];
+  }
+
+  const guardSprites = makeGuardSprites(false);
+  const eliteSprites = makeGuardSprites(true);
+  const healthSprite = spriteFromDraw(drawHealth);
+  const ammoSprite = spriteFromDraw(drawAmmo);
+  const exitSpriteOff = spriteFromDraw((c) => drawExit(c, false));
+  const exitSpriteOn = spriteFromDraw((c) => drawExit(c, true));
+
+  // --- weapon (hand + pistol), drawn at screen res each frame ---
+  const WEAPON_SIZE = 160;
+
+  function drawWeaponBase(ctx) {
+    const S = WEAPON_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    // arm (from bottom-right toward center)
+    ctx.fillStyle = "#c8967a"; // skin
+    ctx.beginPath();
+    ctx.moveTo(S * 0.62, S);
+    ctx.lineTo(S * 0.52, S * 0.62);
+    ctx.lineTo(S * 0.72, S * 0.55);
+    ctx.lineTo(S * 0.88, S);
+    ctx.closePath();
+    ctx.fill();
+    // sleeve
+    ctx.fillStyle = "#4c5c33";
+    ctx.beginPath();
+    ctx.moveTo(S * 0.66, S);
+    ctx.lineTo(S * 0.88, S);
+    ctx.lineTo(S * 0.95, S * 0.8);
+    ctx.lineTo(S * 0.78, S * 0.78);
+    ctx.closePath();
+    ctx.fill();
+    // pistol grip
+    ctx.fillStyle = "#2b2b2b";
+    ctx.fillRect(S * 0.55, S * 0.42, S * 0.14, S * 0.24);
+    // pistol body / slide (pointing up-away)
+    ctx.fillStyle = "#3a3a3a";
+    ctx.fillRect(S * 0.5, S * 0.22, S * 0.16, S * 0.24);
+    ctx.fillStyle = "#555";
+    ctx.fillRect(S * 0.53, S * 0.1, S * 0.1, S * 0.16); // barrel
+    // front sight
+    ctx.fillStyle = "#222";
+    ctx.fillRect(S * 0.565, S * 0.06, S * 0.03, S * 0.05);
+    // hand wrapping the grip
+    ctx.fillStyle = "#d8a68a";
+    ctx.fillRect(S * 0.52, S * 0.5, S * 0.2, S * 0.14);
+    ctx.fillStyle = "#b8866a";
+    ctx.fillRect(S * 0.52, S * 0.56, S * 0.2, S * 0.03);
+  }
+
+  function drawMuzzleFlash(ctx) {
+    const S = WEAPON_SIZE;
+    ctx.clearRect(0, 0, S, S);
+    const cx = S * 0.58, cy = S * 0.1;
+    // starburst
+    ctx.fillStyle = "#fff6c8";
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const r1 = S * 0.16, r2 = S * 0.06;
+      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      const a2 = a + Math.PI / 8;
+      ctx.lineTo(cx + Math.cos(a2) * r2, cy + Math.sin(a2) * r2);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(cx, cy, S * 0.05, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function makeWeaponCanvas(drawFn) {
+    const cv = document.createElement("canvas");
+    cv.width = WEAPON_SIZE;
+    cv.height = WEAPON_SIZE;
+    drawFn(cv.getContext("2d"));
+    return cv;
+  }
+
+  const weaponCanvas = makeWeaponCanvas(drawWeaponBase);
+  const flashCanvas = makeWeaponCanvas(drawMuzzleFlash);
 
   // ------------------------------------------------------------------
   // Canvas + render buffers
@@ -342,17 +579,19 @@
     zBuffer = new Float32Array(bufW);
     ctx.imageSmoothingEnabled = false;
   }
-
   // ------------------------------------------------------------------
   // Game state
   // ------------------------------------------------------------------
   const player = {
-    x: startPos.x,
-    y: startPos.y,
+    x: 2.5,
+    y: 2.5,
     angle: 0,
     hp: 100,
-    kills: 0,
+    ammo: 40,
+    kills: 0,        // kills on current level
+    totalKills: 0,   // kills across the run
     fireCd: 0,
+    fireAnim: 0,     // recoil/flash timer
     hurtT: 0,
     bobPhase: 0,
   };
@@ -361,50 +600,83 @@
   const MOVE_SPEED = 3.2;
   const ROT_SPEED = 2.6;
   const PLAYER_RADIUS = 0.25;
+  const DOOR_TRIGGER_DIST = 1.1;
+  const DOOR_CLOSE_DELAY = 3.5;
+  const DOOR_SPEED = 2.2; // open/close units per second
+  const MAX_AMMO = 99;
 
+  let levelIndex = 0;
   let gameState = "playing"; // playing | dead | won
   let msgTimer = 0;
   let msgText = "";
 
-  function resetGame() {
+  function allGuardsDead() {
+    return player.kills >= levelEnemiesTotal;
+  }
+
+  function loadAndStartLevel(idx) {
+    levelIndex = idx;
+    loadLevel(idx);
     player.x = startPos.x;
     player.y = startPos.y;
     player.angle = 0;
-    player.hp = 100;
     player.kills = 0;
-    player.fireCd = 0;
-    player.hurtT = 0;
-    // rebuild enemies from map (positions + hp)
-    resetEnemiesFromMap();
     gameState = "playing";
     overlayEl.classList.add("hidden");
-    showMsg("FIND AND DESTROY ALL GUARDS", 3);
+    showMsg(`LEVEL ${idx + 1}: ${LEVELS[idx].name}`, 3);
   }
 
-  function resetEnemiesFromMap() {
-    enemies.length = 0;
-    for (let y = 0; y < MAP_H; y++) {
-      for (let x = 0; x < MAP_W; x++) {
-        const c = MAP_SRC[y][x];
-        if (c === "G" || c === "E") {
-          enemies.push({
-            x: x + 0.5,
-            y: y + 0.5,
-            hp: c === "E" ? 60 : 30,
-            speed: c === "E" ? 1.6 : 1.1,
-            elite: c === "E",
-            state: "idle",
-            attackCd: 0,
-            hurtT: 0,
-          });
-        }
-      }
-    }
+  function resetGame() {
+    player.hp = 100;
+    player.ammo = 40;
+    player.totalKills = 0;
+    player.fireCd = 0;
+    player.fireAnim = 0;
+    player.hurtT = 0;
+    player.bobPhase = 0;
+    loadAndStartLevel(0);
   }
 
   function showMsg(text, secs) {
     msgText = text;
     msgTimer = secs;
+  }
+
+  // ------------------------------------------------------------------
+  // Doors
+  // ------------------------------------------------------------------
+  function updateDoors(dt) {
+    for (const [cellIdx, d] of doorStates) {
+      const cx = (cellIdx % MAP_W) + 0.5;
+      const cy = ((cellIdx / MAP_W) | 0) + 0.5;
+
+      // triggered by player or any alerted enemy nearby
+      let triggered =
+        Math.hypot(player.x - cx, player.y - cy) < DOOR_TRIGGER_DIST;
+      if (!triggered) {
+        for (const e of enemies) {
+          if (e.hp <= 0 || e.state !== "alert") continue;
+          if (Math.hypot(e.x - cx, e.y - cy) < DOOR_TRIGGER_DIST) {
+            triggered = true;
+            break;
+          }
+        }
+      }
+
+      const wasOpen = d.open;
+      if (triggered) {
+        d.timer = DOOR_CLOSE_DELAY;
+        d.open = Math.min(1, d.open + DOOR_SPEED * dt);
+      } else {
+        d.timer -= dt;
+        if (d.timer <= 0) {
+          d.open = Math.max(0, d.open - DOOR_SPEED * dt);
+        }
+      }
+      // sounds on state changes
+      if (wasOpen < 0.05 && d.open >= 0.05) sfx.doorOpen();
+      if (wasOpen > 0.95 && d.open <= 0.95) sfx.doorClose();
+    }
   }
 
   // ------------------------------------------------------------------
@@ -546,7 +818,6 @@
     player.angle += (e.clientX - mouseLastX) * 0.005;
     mouseLastX = e.clientX;
   });
-
   // ------------------------------------------------------------------
   // Audio (procedural WebAudio, unlocked on first user gesture)
   // ------------------------------------------------------------------
@@ -580,9 +851,18 @@
 
   const sfx = {
     fire: () => blip(220, 0.12, "square", 0.15, 60),
+    click: () => blip(900, 0.04, "square", 0.08, 700),
     hit: () => blip(160, 0.1, "sawtooth", 0.2, 80),
     hurt: () => blip(110, 0.25, "sawtooth", 0.25, 50),
     kill: () => blip(300, 0.3, "square", 0.2, 40),
+    pickup: () => blip(520, 0.12, "square", 0.15, 880),
+    doorOpen: () => blip(70, 0.35, "sawtooth", 0.12, 140),
+    doorClose: () => blip(140, 0.3, "sawtooth", 0.12, 60),
+    levelClear: () => {
+      blip(392, 0.14, "square", 0.18);
+      setTimeout(() => blip(523, 0.14, "square", 0.18), 150);
+      setTimeout(() => blip(659, 0.25, "square", 0.18), 300);
+    },
     die: () => blip(200, 0.8, "sawtooth", 0.3, 30),
     win: () => {
       blip(440, 0.15, "square", 0.2);
@@ -595,7 +875,15 @@
   // ------------------------------------------------------------------
   function tryFire() {
     if (gameState !== "playing" || player.fireCd > 0) return;
+    if (player.ammo <= 0) {
+      sfx.click();
+      showMsg("OUT OF AMMO — FIND AMMO BOXES", 1.5);
+      player.fireCd = 0.3;
+      return;
+    }
+    player.ammo--;
     player.fireCd = 0.35;
+    player.fireAnim = 0.12;
     sfx.fire();
 
     // hitscan: nearest enemy within a small angular cone, with line of sight
@@ -619,11 +907,11 @@
       best.state = "alert";
       if (best.hp <= 0) {
         player.kills++;
+        player.totalKills++;
         sfx.kill();
-        if (player.kills >= enemies.length) {
-          gameState = "won";
-          sfx.win();
-          showOverlay("ALL GUARDS DESTROYED\n\nYou win!", "PLAY AGAIN");
+        if (allGuardsDead()) {
+          sfx.levelClear();
+          showMsg("ALL GUARDS DOWN — REACH THE EXIT!", 4);
         }
       } else {
         sfx.hit();
@@ -640,6 +928,44 @@
       if (isSolid(x0 + dx * t, y0 + dy * t)) return false;
     }
     return true;
+  }
+
+  // ------------------------------------------------------------------
+  // Pickups + exit
+  // ------------------------------------------------------------------
+  function checkPickupsAndExit() {
+    for (const p of pickups) {
+      if (p.taken) continue;
+      if (Math.hypot(player.x - p.x, player.y - p.y) > 0.6) continue;
+      if (p.type === "health") {
+        if (player.hp >= 100) continue; // don't waste it at full health
+        player.hp = Math.min(100, player.hp + 25);
+        showMsg("+25 HEALTH", 1.5);
+      } else {
+        if (player.ammo >= MAX_AMMO) continue;
+        player.ammo = Math.min(MAX_AMMO, player.ammo + 25);
+        showMsg("+25 AMMO", 1.5);
+      }
+      p.taken = true;
+      sfx.pickup();
+    }
+
+    if (exitPos && Math.hypot(player.x - exitPos.x, player.y - exitPos.y) < 0.7) {
+      if (allGuardsDead()) {
+        if (levelIndex + 1 < LEVELS.length) {
+          loadAndStartLevel(levelIndex + 1);
+        } else {
+          gameState = "won";
+          sfx.win();
+          showOverlay(
+            `FACILITY CLEARED!\n\nTotal kills: ${player.totalKills}`,
+            "PLAY AGAIN"
+          );
+        }
+      } else {
+        showMsg("EXIT LOCKED — DESTROY ALL GUARDS", 1.5);
+      }
+    }
   }
 
   // ------------------------------------------------------------------
@@ -663,6 +989,7 @@
     if (gameState !== "playing") return;
 
     player.fireCd = Math.max(0, player.fireCd - dt);
+    player.fireAnim = Math.max(0, player.fireAnim - dt);
     player.hurtT = Math.max(0, player.hurtT - dt);
     if (msgTimer > 0) msgTimer -= dt;
 
@@ -673,7 +1000,7 @@
     if (keys.has("KeyA")) strafe -= 1;
     if (keys.has("KeyD")) strafe += 1;
     if (keys.has("ArrowLeft") || keys.has("KeyQ")) rot -= 1;
-    if (keys.has("ArrowRight") || keys.has("KeyE")) rot += 1;
+    if (keys.has("ArrowRight")) rot += 1;
 
     // touch stick: y = forward/back, x = strafe
     fwd += -touch.stickVec.y;
@@ -688,6 +1015,9 @@
       tryMove(player.x + vx, player.y + vy);
       player.bobPhase += dt * 9;
     }
+
+    // --- doors ---
+    updateDoors(dt);
 
     // --- enemies ---
     for (const e of enemies) {
@@ -725,12 +1055,17 @@
           player.hp = 0;
           gameState = "dead";
           sfx.die();
-          showOverlay("YOU DIED\n\nKills: " + player.kills, "TRY AGAIN");
+          showOverlay(
+            `YOU DIED\n\nLevel ${levelIndex + 1} — kills: ${player.kills}`,
+            "TRY AGAIN"
+          );
         }
       }
     }
-  }
 
+    // --- pickups + exit ---
+    checkPickupsAndExit();
+  }
   // ------------------------------------------------------------------
   // Render
   // ------------------------------------------------------------------
@@ -755,6 +1090,8 @@
       ((clamp8(ag + (bg - ag) * t)) << 8) |
       clamp8(ar + (br - ar) * t);
   }
+
+  let nowSec = 0; // wall-clock seconds, for pulsing effects
 
   function render() {
     const W = bufW, H = bufH;
@@ -783,7 +1120,7 @@
       }
     }
 
-    // --- walls (DDA raycasting) ---
+    // --- walls (DDA raycasting, with door pass-through) ---
     for (let x = 0; x < W; x++) {
       const cameraX = (2 * x) / W - 1;
       const rayX = dirX + planeX * cameraX;
@@ -809,7 +1146,7 @@
         sideDistY = (mapY + 1 - player.y) * deltaY;
       }
 
-      let hit = false, side = 0, texIdx = 0;
+      let hit = false, side = 0, texIdx = 0, hitWallX = 0, hitPerp = 0;
       for (let i = 0; i < 64; i++) {
         if (sideDistX < sideDistY) {
           sideDistX += deltaX;
@@ -822,11 +1159,23 @@
         }
         if (mapX < 0 || mapY < 0 || mapX >= MAP_W || mapY >= MAP_H) break;
         const g = grid[mapY * MAP_W + mapX];
-        if (g !== 255) {
-          hit = true;
-          texIdx = g;
-          break;
+        if (g === EMPTY) continue;
+
+        // wall coordinate at this cell's face
+        const perp = side === 0 ? sideDistX - deltaX : sideDistY - deltaY;
+        let wallX = side === 0 ? player.y + perp * rayY : player.x + perp * rayX;
+        wallX -= Math.floor(wallX);
+
+        if (g === DOOR_TEX) {
+          const d = doorStates.get(mapY * MAP_W + mapX);
+          const open = d ? d.open : 0;
+          if (open > 0.001 && wallX < open) continue; // ray passes through the opening
         }
+        hit = true;
+        texIdx = g;
+        hitWallX = wallX;
+        hitPerp = perp;
+        break;
       }
 
       if (!hit) {
@@ -834,10 +1183,7 @@
         continue;
       }
 
-      const perp = side === 0
-        ? sideDistX - deltaX
-        : sideDistY - deltaY;
-      const dist = Math.max(0.05, perp);
+      const dist = Math.max(0.05, hitPerp);
       zBuffer[x] = dist;
 
       const lineH = projDist / dist;
@@ -847,14 +1193,18 @@
       if (drawEnd > H) drawEnd = H;
       if (drawEnd <= drawStart) continue;
 
-      // texture coordinate
-      let wallX = side === 0
-        ? player.y + dist * rayY
-        : player.x + dist * rayX;
-      wallX -= Math.floor(wallX);
-      let texX = (wallX * TEX_SIZE) | 0;
-      if ((side === 0 && rayX > 0) || (side === 1 && rayY < 0)) {
-        texX = TEX_SIZE - texX - 1;
+      let texX;
+      if (texIdx === DOOR_TEX) {
+        // remaining panel occupies wallX ∈ [open, 1]; remap across the panel
+        const d = doorStates.get(mapY * MAP_W + mapX);
+        const open = d ? d.open : 0;
+        const u = Math.min(0.999, Math.max(0, (hitWallX - open) / (1 - open)));
+        texX = (u * TEX_SIZE) | 0;
+      } else {
+        texX = (hitWallX * TEX_SIZE) | 0;
+        if ((side === 0 && rayX > 0) || (side === 1 && rayY < 0)) {
+          texX = TEX_SIZE - texX - 1;
+        }
       }
 
       const tex = textures[texIdx];
@@ -866,52 +1216,76 @@
       if (side === 1) shade *= 0.72;
       shade = Math.min(1, shade * 1.6);
 
-      const texStepF = step;
       for (let y = drawStart; y < drawEnd; y++) {
         const texY = ((texPos & (TEX_SIZE - 1)) >>> 0); // wrap (lineH can exceed tex)
-        texPos += texStepF;
+        texPos += step;
         const c = tex[(texY << 6) + texX];
         buf32[y * W + x] = shadeColor(c, shade);
       }
     }
 
-    // --- sprites (billboards, back-to-front) ---
-    const visible = [];
+    // --- billboards: enemies, pickups, exit (back-to-front) ---
+    const sprites = [];
     for (const e of enemies) {
       if (e.hp <= 0) continue;
-      const sx = e.x - player.x, sy = e.y - player.y;
-      const dist = sx * sx + sy * sy; // squared, for sorting
-      visible.push({ e, dist });
+      sprites.push({
+        x: e.x, y: e.y,
+        data: (e.elite ? eliteSprites : guardSprites)[e.hurtT > 0 ? 1 : 0],
+        hFrac: 1, bottom: false,
+      });
     }
-    visible.sort((a, b) => b.dist - a.dist);
+    for (const p of pickups) {
+      if (p.taken) continue;
+      sprites.push({
+        x: p.x, y: p.y,
+        data: p.type === "health" ? healthSprite : ammoSprite,
+        hFrac: 0.4, bottom: true,
+      });
+    }
+    if (exitPos) {
+      const active = allGuardsDead();
+      sprites.push({
+        x: exitPos.x, y: exitPos.y,
+        data: active ? exitSpriteOn : exitSpriteOff,
+        hFrac: 0.95, bottom: true, glow: active,
+      });
+    }
+    for (const s of sprites) {
+      const dx = s.x - player.x, dy = s.y - player.y;
+      s.dist2 = dx * dx + dy * dy;
+    }
+    sprites.sort((a, b) => b.dist2 - a.dist2);
 
     const invDet = 1 / (planeX * dirY - dirX * planeY);
-    for (const { e } of visible) {
-      const relX = e.x - player.x, relY = e.y - player.y;
+    for (const s of sprites) {
+      const relX = s.x - player.x, relY = s.y - player.y;
       const transformX = invDet * (dirY * relX - dirX * relY);
       const transformY = invDet * (-planeY * relX + planeX * relY);
       if (transformY <= 0.15) continue;
 
       const screenX = ((W / 2) * (1 + transformX / transformY)) | 0;
-      const spriteH = Math.abs((projDist / transformY) | 0);
+      const wallH = projDist / transformY; // height a full wall would have here
+      const spriteH = wallH * s.hFrac;
       const spriteW = spriteH; // square sprites
-      const drawStartY = Math.max(0, (horizon - spriteH / 2) | 0);
-      const drawEndY = Math.min(H, (horizon + spriteH / 2) | 0);
-      const drawStartX = Math.max(0, screenX - (spriteW / 2) | 0);
-      const drawEndX = Math.min(W, screenX + (spriteW / 2) | 0);
+      const floorY = horizon + wallH / 2; // floor line at this distance
+      const topY = s.bottom ? floorY - spriteH : horizon - spriteH / 2;
 
-      const sprites = e.elite ? eliteSprites : guardSprites;
-      const sdata = sprites[e.hurtT > 0 ? 1 : 0];
+      const drawStartY = Math.max(0, topY | 0);
+      const drawEndY = Math.min(H, (topY + spriteH) | 0);
+      const drawStartX = Math.max(0, (screenX - spriteW / 2) | 0);
+      const drawEndX = Math.min(W, (screenX + spriteW / 2) | 0);
 
       let shade = 1 / (1 + transformY * transformY * 0.045);
       shade = Math.min(1, shade * 1.6);
+      if (s.glow) shade = Math.min(1.4, shade * (1.15 + 0.25 * Math.sin(nowSec * 6)));
 
+      const sdata = s.data;
       for (let x = drawStartX; x < drawEndX; x++) {
         if (transformY >= zBuffer[x]) continue;
         const texX = (((x - screenX + spriteW / 2) / spriteW) * SPRITE_SIZE) | 0;
         if (texX < 0 || texX >= SPRITE_SIZE) continue;
         for (let y = drawStartY; y < drawEndY; y++) {
-          const texY = (((y - horizon + spriteH / 2) / spriteH) * SPRITE_SIZE) | 0;
+          const texY = (((y - topY) / spriteH) * SPRITE_SIZE) | 0;
           if (texY < 0 || texY >= SPRITE_SIZE) continue;
           const idx = (texY * SPRITE_SIZE + texX) * 4;
           const a = sdata[idx + 3];
@@ -928,13 +1302,40 @@
     bufCtx.putImageData(imgData, 0, 0);
     ctx.drawImage(bufCanvas, 0, 0, canvas.width, canvas.height);
 
-    // --- HUD (drawn at screen resolution, crisp) ---
+    // --- weapon + HUD (drawn at screen resolution, crisp) ---
+    drawWeapon();
     drawHUD();
 
     // hurt flash
     if (player.hurtT > 0) {
       ctx.fillStyle = `rgba(255,0,0,${(player.hurtT / 0.3) * 0.35})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    // muzzle flash lights up the room briefly
+    if (player.fireAnim > 0.06) {
+      ctx.fillStyle = `rgba(255,220,130,${((player.fireAnim - 0.06) / 0.06) * 0.1})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  function drawWeapon() {
+    const cw = canvas.width, ch = canvas.height;
+    const s = ch / 400;
+    const size = 240 * s;
+    const barH = 46 * s;
+
+    // sway: walk bob + gentle idle sway; recoil pushes the gun down
+    const moving = Math.abs(Math.sin(player.bobPhase)) > 0.01;
+    const swayX = (moving ? Math.sin(player.bobPhase) * 7 * s : Math.sin(nowSec * 1.4) * 1.6 * s);
+    const swayY = (moving ? Math.abs(Math.cos(player.bobPhase)) * 5 * s : Math.sin(nowSec * 1.4 + 1) * 1.2 * s);
+    const recoil = (player.fireAnim / 0.12) * 22 * s;
+
+    const x = cw / 2 - size / 2 + swayX;
+    const y = ch - barH - size * 0.94 + swayY + recoil;
+
+    ctx.drawImage(weaponCanvas, x, y, size, size);
+    if (player.fireAnim > 0.06) {
+      ctx.drawImage(flashCanvas, x, y, size, size);
     }
   }
 
@@ -962,12 +1363,22 @@
     // kills
     ctx.textAlign = "center";
     ctx.fillStyle = "#e8d8b0";
-    ctx.fillText(`KILLS ${player.kills}/${enemies.length}`, cw / 2, ch - barH + 12 * s);
+    ctx.fillText(`KILLS ${player.kills}/${levelEnemiesTotal}`, cw / 2, ch - barH + 12 * s);
 
-    // ammo-ish flavor: face
+    // ammo
     ctx.textAlign = "right";
-    const face = player.hp > 66 ? ":)" : player.hp > 33 ? ":|" : ":(";
-    ctx.fillText(face, cw - 14 * s, ch - barH + 12 * s);
+    ctx.fillStyle = player.ammo > 10 ? "#e8d8b0" : "#ff9040";
+    ctx.fillText(`AMMO ${player.ammo}`, cw - 14 * s, ch - barH + 12 * s);
+
+    // level indicator (top-left)
+    ctx.font = font(15);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(232,216,176,0.8)";
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 3 * s;
+    const levelText = `LEVEL ${levelIndex + 1}/${LEVELS.length} · ${LEVELS[levelIndex].name}`;
+    ctx.strokeText(levelText, 12 * s, 10 * s);
+    ctx.fillText(levelText, 12 * s, 10 * s);
 
     // message
     if (msgTimer > 0) {
@@ -976,16 +1387,16 @@
       ctx.fillStyle = "#ffd24a";
       ctx.strokeStyle = "#000";
       ctx.lineWidth = 3 * s;
-      ctx.strokeText(msgText, cw / 2, 20 * s);
-      ctx.fillText(msgText, cw / 2, 20 * s);
+      ctx.strokeText(msgText, cw / 2, 34 * s);
+      ctx.fillText(msgText, cw / 2, 34 * s);
     }
 
-    // controls hint (desktop only, fades after a while)
+    // controls hint (desktop only)
     if (!isTouchDevice && msgTimer <= 0) {
       ctx.font = font(13);
       ctx.textAlign = "center";
       ctx.fillStyle = "rgba(232,216,176,0.55)";
-      ctx.fillText("WASD/arrows move · click-drag or ←/→ turn · space/click fire", cw / 2, ch - barH - 20 * s);
+      ctx.fillText("WASD/arrows move · click-drag or ←/→ turn · space/click fire · doors open as you approach", cw / 2, ch - barH - 20 * s);
     }
 
     // minimap
@@ -997,10 +1408,30 @@
     ctx.fillRect(ox - 2 * s, oy - 2 * s, mw + 4 * s, mh + 4 * s);
     for (let y = 0; y < MAP_H; y++) {
       for (let x = 0; x < MAP_W; x++) {
-        if (grid[y * MAP_W + x] !== 255) continue;
-        ctx.fillStyle = "#7a6a4a";
+        const g = grid[y * MAP_W + x];
+        if (g === EMPTY) continue;
+        if (g === DOOR_TEX) {
+          const d = doorStates.get(y * MAP_W + x);
+          ctx.fillStyle = d && d.open > 0.5 ? "#3a3226" : "#8a6a3a";
+        } else {
+          ctx.fillStyle = "#7a6a4a";
+        }
         ctx.fillRect(ox + x * cell, oy + y * cell, cell, cell);
       }
+    }
+    // pickups
+    for (const p of pickups) {
+      if (p.taken) continue;
+      ctx.fillStyle = p.type === "health" ? "#ffffff" : "#ffd24a";
+      ctx.fillRect(ox + p.x * cell - s, oy + p.y * cell - s, 2 * s, 2 * s);
+    }
+    // exit (pulsing green when active)
+    if (exitPos) {
+      const active = allGuardsDead();
+      ctx.fillStyle = active
+        ? (Math.sin(nowSec * 6) > 0 ? "#40ff70" : "#1a7a38")
+        : "#2a5a38";
+      ctx.fillRect(ox + exitPos.x * cell - 1.5 * s, oy + exitPos.y * cell - 1.5 * s, 3 * s, 3 * s);
     }
     // enemies as red dots
     ctx.fillStyle = "#ff4030";
@@ -1015,9 +1446,8 @@
 
     ctx.restore();
   }
-
   // ------------------------------------------------------------------
-  // Overlay
+  // Overlay (game over / win / restart)
   // ------------------------------------------------------------------
   const overlayEl = document.getElementById("overlay");
   const overlayText = document.getElementById("overlay-text");
@@ -1029,7 +1459,7 @@
     overlayEl.classList.remove("hidden");
   }
 
-  overlayBtn.addEventListener("click", resetGame);
+  overlayBtn.addEventListener("click", () => resetGame());
   overlayBtn.addEventListener("touchstart", (e) => {
     e.preventDefault();
     resetGame();
@@ -1038,22 +1468,23 @@
   // ------------------------------------------------------------------
   // Main loop
   // ------------------------------------------------------------------
-  let lastT = performance.now();
+  window.addEventListener("resize", setupBuffers);
 
-  function frame(now) {
-    const dt = Math.min(0.05, (now - lastT) / 1000);
-    lastT = now;
+  let lastTime = 0;
+
+  function frame(t) {
+    const dt = Math.min(0.05, (t - lastTime) / 1000 || 0.016);
+    lastTime = t;
+    nowSec = t / 1000;
     update(dt);
     render();
     requestAnimationFrame(frame);
   }
 
-  window.addEventListener("resize", setupBuffers);
-
+  // ------------------------------------------------------------------
+  // Boot
+  // ------------------------------------------------------------------
   setupBuffers();
-  resetEnemiesFromMap();
-  player.x = startPos.x;
-  player.y = startPos.y;
-  showMsg("FIND AND DESTROY ALL GUARDS", 3);
+  resetGame();
   requestAnimationFrame(frame);
 })();
